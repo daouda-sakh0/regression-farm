@@ -1,0 +1,56 @@
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: {name: cq-team-a}
+spec:
+  cohortName: farm
+  namespaceSelector: {}
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+  - coveredResources: ["cpu", "memory", "example.com/vcs-license"]
+    flavors:
+    - name: default
+      resources:
+      - {name: cpu, nominalQuota: "6"}
+      - {name: memory, nominalQuota: 8Gi}
+      - {name: example.com/vcs-license, nominalQuota: 7}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: {name: cq-team-b}
+spec:
+  cohortName: farm
+  namespaceSelector: {}
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+  - coveredResources: ["cpu", "memory", "example.com/vcs-license"]
+    flavors:
+    - name: default
+      resources:
+      - {name: cpu, nominalQuota: "6"}
+      - {name: memory, nominalQuota: 8Gi}
+      - {name: example.com/vcs-license, nominalQuota: 7}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: {name: cq-team-c}
+spec:
+  cohortName: farm
+  namespaceSelector: {}
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+  resourceGroups:
+  - coveredResources: ["cpu", "memory", "example.com/vcs-license"]
+    flavors:
+    - name: default
+      resources:
+      - {name: cpu, nominalQuota: "6"}
+      - {name: memory, nominalQuota: 8Gi}
+      - {name: example.com/vcs-license, nominalQuota: 6}

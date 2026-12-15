@@ -1,0 +1,1 @@
+ALTER TABLE regressions ADD COLUMN boost int NOT NULL DEFAULT 0;

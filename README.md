@@ -11,7 +11,7 @@ Docker Desktop (>= 8 CPUs, 16 GB RAM), kind, kubectl, helm, go.
 make up            # kind cluster, Kueue, Postgres, licenses advertised on workers
 make images deploy # build linux/arm64 images, kind-load them, deploy licensed + farmd + nightly CronJobs
 make test          # unit + store tests (race detector) against the kind Postgres
-make e2e           # milestone acceptance scripts (M3, M4, M5)
+make e2e           # milestone acceptance scripts (M3, M4, M5, M6)
 make check         # invariants via `regress check`
 ```
 
@@ -28,6 +28,16 @@ Nightly regressions come from the `nightly-team-{a,b,c}` CronJobs (02:00 UTC, 20
 which submit through the same API with an `Idempotency-Key` of `nightly-<team>-<date>`, so a
 double fire submits once. Trigger one by hand with
 `kubectl -n farm-system create job --from=cronjob/nightly-team-a nightly-now`.
+
+Desk users (engineers running the simulator outside the farm) are the `deskusers`
+Deployment, scaled to 0 by default: `kubectl -n farm-system scale deploy/deskusers --replicas=1`
+makes them hold 0..8 licenses on a slow wave. farmd snapshots license usage every 5 s
+(`desk_estimate = in_use − our active leases`), takes the median of the last three, and sets
+each team ClusterQueue's license quota to its share of `pool − 1 − desk`. If the license server
+errors on more than 5% of the last 20 one-second probes, farmd stops dispatching and sets
+license quotas to 0 (so Kueue admits nothing already queued) until the window is clean again.
+Nightly regressions pending longer than `STARVATION_AGE` (default 600 s) are raised one tier.
+`make demo-desk` runs both scenarios with checks.
 
 Fault injection and policy knobs are farmd environment variables, e.g.
 `kubectl -n farm-system set env deploy/farmd SIM_OOM_PCT=2 MAX_ATTEMPTS=3 FLAKE_RERUN=true`

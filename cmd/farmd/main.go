@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -19,7 +20,9 @@ import (
 	"regression-farm/internal/aggregate"
 	"regression-farm/internal/api"
 	"regression-farm/internal/dispatch"
+	"regression-farm/internal/license"
 	"regression-farm/internal/notify"
+	"regression-farm/internal/quota"
 	"regression-farm/internal/reconcile"
 	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
@@ -51,7 +54,7 @@ func simEnv() []corev1.EnvVar {
 	return out
 }
 
-func kube() kubernetes.Interface {
+func kube() (kubernetes.Interface, dynamic.Interface) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		cfg, err = clientcmd.BuildConfigFromFlags("", os.Getenv("KUBECONFIG"))
@@ -64,7 +67,27 @@ func kube() kubernetes.Interface {
 	if err != nil {
 		log.Fatal(err)
 	}
-	return k
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return k, dyn
+}
+
+// every runs f every interval until ctx is done, logging errors.
+func every(ctx context.Context, name string, d time.Duration, f func(context.Context) error) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		if err := f(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("%s: %v", name, err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func main() {
@@ -89,7 +112,7 @@ func main() {
 	} else if n > 0 {
 		log.Printf("backfilled %d outcome events for jobs finished before outcome events existed", n)
 	}
-	k := kube()
+	k, dyn := kube()
 	ns := env("JOBS_NAMESPACE", "farm-jobs")
 	policy := retry.Policy{MaxAttempts: envInt("MAX_ATTEMPTS", 3), Base: 2 * time.Second, FlakeRerun: env("FLAKE_RERUN", "false") == "true",
 		Budget: float64(envInt("RETRY_BUDGET_PCT", 20)) / 100, BudgetMinAttempts: 20}
@@ -98,6 +121,24 @@ func main() {
 		Namespace: ns, Window: envInt("DISPATCH_WINDOW", 200), Teams: strings.Split(env("TEAMS", "team-a,team-b,team-c"), ","),
 		RunnerImage: env("RUNNER_IMAGE", "farm/runner:dev"), FarmdURL: env("FARMD_URL", "http://farmd.farm-system:8080"),
 		LicenseURL: env("LICENSE_URL", "http://licensed.farm-system:8080"), JobTimeoutSeconds: envInt("JOB_TIMEOUT", 120), ExtraEnv: simEnv(), Ungated: env("GATING", "on") == "off"}}
+	licURL := env("LICENSE_URL", "http://licensed.farm-system:8080")
+	health := license.NewHealth(envInt("LICENSE_HEALTH_WINDOW", 20), float64(envInt("LICENSE_MAX_ERR_PCT", 5))/100)
+	d.Gate = health.Healthy
+	go (&license.Prober{URL: licURL, Client: &http.Client{Timeout: 2 * time.Second}, Slow: time.Second}).Watch(ctx, health, time.Second)
+	go (&license.Poller{St: st, URL: licURL, Client: &http.Client{Timeout: 3 * time.Second}}).Run(ctx, 5*time.Second)
+	adj := &quota.Adjuster{Src: st, Dyn: dyn, Headroom: envInt("QUOTA_HEADROOM", 1), Samples: 3,
+		Hold: func() bool { return !health.Healthy() }}
+	if env("QUOTA_ADJUST", "on") == "on" {
+		go adj.Run(ctx, 5*time.Second)
+	}
+	starve := time.Duration(envInt("STARVATION_AGE", 600)) * time.Second
+	go every(ctx, "aging", 30*time.Second, func(ctx context.Context) error {
+		ids, err := st.AgeStarved(ctx, starve)
+		for _, id := range ids {
+			log.Printf("aging: nightly regression %s pending longer than %v, raised one tier", id, starve)
+		}
+		return err
+	})
 	rec := &reconcile.Reconciler{St: st, K: k, Ing: srv, Namespace: ns, Grace: 10 * time.Second, OrphanAfter: 30 * time.Second}
 	go d.Run(ctx, time.Second)
 	go rec.Run(ctx, 2*time.Second)

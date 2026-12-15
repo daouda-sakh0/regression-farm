@@ -155,10 +155,13 @@ func (s *Store) ClaimDispatch(ctx context.Context, team string, limit int) ([]Jo
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT j.id::text, j.regression_id::text, r.team, r.tier, j.test_name, j.seed, j.attempt
+	// Effective tier = tier raised by the regression's starvation boost (see AgeStarved).
+	rows, err := tx.Query(ctx, `SELECT j.id::text, j.regression_id::text, r.team,
+		(ARRAY['tapeout','critical','development','nightly'])[GREATEST(0, CASE r.tier WHEN 'tapeout' THEN 0 WHEN 'critical' THEN 1 WHEN 'development' THEN 2 ELSE 3 END - r.boost) + 1],
+		j.test_name, j.seed, j.attempt
 		FROM jobs j JOIN regressions r ON r.id=j.regression_id
 		WHERE j.status='pending' AND (j.retry_at IS NULL OR j.retry_at <= now()) AND ($1='' OR r.team=$1)
-		ORDER BY CASE r.tier WHEN 'tapeout' THEN 0 WHEN 'critical' THEN 1 WHEN 'development' THEN 2 ELSE 3 END,
+		ORDER BY GREATEST(0, CASE r.tier WHEN 'tapeout' THEN 0 WHEN 'critical' THEN 1 WHEN 'development' THEN 2 ELSE 3 END - r.boost),
 		         r.submitted_at, j.test_name
 		LIMIT $2 FOR UPDATE OF j SKIP LOCKED`, team, limit)
 	if err != nil {

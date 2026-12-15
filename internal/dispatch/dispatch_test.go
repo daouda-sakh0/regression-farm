@@ -146,3 +146,25 @@ func TestUngatedJobUsesUnlimitedQueueAndRequestsNoLicense(t *testing.T) {
 		t.Fatal("team label must survive for accounting")
 	}
 }
+
+func TestTickCreatesNothingWhileGateClosed(t *testing.T) {
+	s := storetest.New(t)
+	k := fake.NewSimpleClientset()
+	seed(t, s, "team-a", "development", 3)
+	open := false
+	d := &Dispatcher{St: s, K: k, Cfg: cfg(), Gate: func() bool { return open }}
+	d.Tick(context.Background())
+	jobs, _ := k.BatchV1().Jobs("farm-jobs").List(context.Background(), metav1.ListOptions{})
+	if len(jobs.Items) != 0 {
+		t.Fatalf("created %d jobs while paused", len(jobs.Items))
+	}
+	if n, _ := s.InFlight(context.Background(), "team-a"); n != 0 {
+		t.Fatalf("claimed %d jobs while paused", n)
+	}
+	open = true
+	d.Tick(context.Background())
+	jobs, _ = k.BatchV1().Jobs("farm-jobs").List(context.Background(), metav1.ListOptions{})
+	if len(jobs.Items) != 3 {
+		t.Fatalf("after resume: %d jobs, want 3", len(jobs.Items))
+	}
+}

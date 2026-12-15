@@ -33,6 +33,10 @@ type Dispatcher struct {
 	St  *store.Store
 	K   kubernetes.Interface
 	Cfg Config
+	// Gate, if set, must return true for a tick to dispatch anything. farmd closes it while
+	// the license server is sick, so no new pods start only to fail their checkout; jobs
+	// (including retries) simply wait in pending.
+	Gate func() bool
 }
 
 const LicenseResource = corev1.ResourceName("example.com/vcs-license")
@@ -90,6 +94,9 @@ func BuildJob(cfg Config, j store.Job) *batchv1.Job {
 
 // Tick claims pending jobs for each team up to its window and creates their Kubernetes Jobs.
 func (d *Dispatcher) Tick(ctx context.Context) error {
+	if d.Gate != nil && !d.Gate() {
+		return nil
+	}
 	var firstErr error
 	for _, team := range d.Cfg.Teams {
 		inflight, err := d.St.InFlight(ctx, team)

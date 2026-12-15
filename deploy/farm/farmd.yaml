@@ -43,3 +43,18 @@ spec:
         imagePullPolicy: IfNotPresent
         ports: [{containerPort: 8080}]
         readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+---
+# The quota adjuster rewrites the license nominalQuota of the team ClusterQueues.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: farmd-quota}
+rules:
+- apiGroups: ["kueue.x-k8s.io"]
+  resources: ["clusterqueues"]
+  verbs: ["get", "list", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: farmd-quota}
+subjects: [{kind: ServiceAccount, name: farmd, namespace: farm-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: farmd-quota}

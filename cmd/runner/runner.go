@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"regexp"
 	"strings"
 	"sync"
@@ -123,10 +124,23 @@ func Run(cfg Config, argv []string) int {
 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
-	timedOut := false
+	termCh := make(chan os.Signal, 1)
+	signal.Notify(termCh, syscall.SIGTERM)
+	defer signal.Stop(termCh)
+	timedOut, terminated := false, false
 	var werr error
 	select {
 	case werr = <-waitCh:
+	case <-termCh:
+		// Preempted or drained: stop the simulator, return the license, report nothing final.
+		terminated = true
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		select {
+		case werr = <-waitCh:
+		case <-time.After(cfg.KillGrace):
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			werr = <-waitCh
+		}
 	case <-time.After(cfg.Timeout):
 		timedOut = true
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
@@ -162,6 +176,9 @@ func Run(cfg Config, argv []string) int {
 	checkin(tok)
 	close(events)
 	evWG.Wait()
+	if terminated {
+		return 143
+	}
 	event("finished", map[string]any{"exit_code": exit, "signal": sig, "timed_out": timedOut, "token": tok, "log_tail": logTail})
 	return exit
 }

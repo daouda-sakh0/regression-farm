@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -132,5 +134,34 @@ func TestNoTokenNoCheckin(t *testing.T) {
 	code := Run(cfg(f.URL, l.URL), sh(`echo "LICENSE ERROR: no license available"; exit 3`))
 	if code != 3 || len(r.checkins) != 0 || r.types() != "started,finished" {
 		t.Fatalf("code=%d checkins=%v events=%s", code, r.checkins, r.types())
+	}
+}
+
+// Preemption (Kueue) and node drains deliver SIGTERM to the pod. The runner must stop the
+// simulator and return the license promptly, but must NOT report the attempt finished:
+// Kueue will requeue the job.
+func TestSIGTERMReturnsLicenseWithoutFinishedEvent(t *testing.T) {
+	var r rec
+	f, l := r.farmd(), r.licensed()
+	defer f.Close()
+	defer l.Close()
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}()
+	start := time.Now()
+	code := Run(cfg(f.URL, l.URL), sh(`echo "LICENSE CHECKOUT token=pre"; sleep 30 & wait`))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if code != 143 || time.Since(start) > 8*time.Second {
+		t.Fatalf("code=%d took=%v", code, time.Since(start))
+	}
+	if len(r.checkins) != 1 || r.checkins[0] != "pre" {
+		t.Fatalf("license not returned on SIGTERM: %v", r.checkins)
+	}
+	for _, e := range r.events {
+		if e["type"] == "finished" {
+			t.Fatalf("SIGTERM must not report finished: %v", e)
+		}
 	}
 }

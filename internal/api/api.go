@@ -8,14 +8,21 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"time"
 
 	"regression-farm/internal/classifier"
+	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
 )
 
-type Server struct{ st *store.Store }
+type Server struct {
+	st     *store.Store
+	policy retry.Policy
+}
 
-func NewServer(st *store.Store) *Server { return &Server{st: st} }
+func NewServer(st *store.Store, p retry.Policy) *Server { return &Server{st: st, policy: p} }
+
+func (s *Server) SetPolicy(p retry.Policy) { s.policy = p }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -25,6 +32,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/regressions/{id}", s.progress)
 	mux.HandleFunc("POST /v1/events", s.event)
 	mux.HandleFunc("GET /v1/check", s.check)
+	mux.HandleFunc("GET /v1/notifications", s.notifications)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	return mux
 }
@@ -160,14 +168,13 @@ func (s *Server) event(w http.ResponseWriter, r *http.Request) {
 // Ingest applies a lifecycle event. It is idempotent on (job, attempt, type) and ignores
 // events for attempts other than the job's current one.
 func (s *Server) Ingest(ctx context.Context, e EventReq) error {
-	attempt, status, err := s.st.JobAttempt(ctx, e.JobID)
+	attempt, _, lastCause, err := s.st.JobState(ctx, e.JobID)
 	if err != nil {
 		return err
 	}
 	if e.Attempt != attempt {
 		return nil // stale attempt
 	}
-	_ = status
 	detail := map[string]any{"pod": e.Pod, "token": e.Token, "signal": e.Signal, "timed_out": e.TimedOut, "log_tail": e.LogTail, "reason": e.Reason}
 	cause := ""
 	if e.Type == "finished" {
@@ -189,28 +196,71 @@ func (s *Server) Ingest(ctx context.Context, e EventReq) error {
 		if err = s.st.ReleaseLease(ctx, e.JobID, e.Attempt); err != nil {
 			return err
 		}
-		to, c := "passed", ""
-		switch cause {
-		case classifier.Design:
-			to, c = "failed_design", "design"
-		case classifier.Pass:
-		default:
-			to, c = "infra_exhausted", cause
-		}
-		won, terr := s.st.Transition(ctx, e.JobID, "running", to, c)
-		if terr == nil && !won {
-			_, terr = s.st.Transition(ctx, e.JobID, "dispatched", to, c)
-		}
-		if terr != nil {
-			return terr
-		}
-		reg, rerr := s.st.RegressionOf(ctx, e.JobID)
-		if rerr != nil {
-			return rerr
-		}
-		err = s.st.FinishRegressionIfDone(ctx, reg)
+		return s.finish(ctx, e, cause, lastCause)
 	}
 	return err
+}
+
+// finish applies the classified outcome: pass, retry, design failure, or exhaustion.
+func (s *Server) finish(ctx context.Context, e EventReq, cause, prevCause string) error {
+	to, c := "passed", ""
+	if cause == classifier.Pass {
+		if prevCause == "design" {
+			to = "flaky" // failed once for design reasons, then passed on rerun
+		}
+	} else {
+		retries, attempts, err := s.st.RetryStats(ctx, time.Minute)
+		if err != nil {
+			return err
+		}
+		d := s.policy.Decide(retry.Input{Cause: cause, Attempt: e.Attempt, PrevCause: prevCause, RecentRetries: retries, RecentAttempts: attempts})
+		switch d.Action {
+		case retry.Retry:
+			won, err := s.st.ScheduleRetry(ctx, e.JobID, e.Attempt, cause, d.Backoff)
+			if err != nil || won {
+				return err
+			}
+			return nil // someone else already moved the job
+		case retry.Fail:
+			to, c = "failed_design", "design"
+		case retry.Exhaust:
+			to, c = "infra_exhausted", d.Cause
+		}
+	}
+	won, err := s.st.Transition(ctx, e.JobID, "running", to, c)
+	if err == nil && !won {
+		won, err = s.st.Transition(ctx, e.JobID, "dispatched", to, c)
+	}
+	if err != nil {
+		return err
+	}
+	reg, err := s.st.RegressionOf(ctx, e.JobID)
+	if err != nil {
+		return err
+	}
+	if won && to == "infra_exhausted" {
+		owner, err := s.st.OwnerOf(ctx, reg)
+		if err != nil {
+			return err
+		}
+		if err := s.st.AddNotification(ctx, owner, reg, e.JobID, c); err != nil {
+			return err
+		}
+	}
+	return s.st.FinishRegressionIfDone(ctx, reg)
+}
+
+func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {
+	ns, err := s.st.Notifications(r.Context(), r.URL.Query().Get("owner"))
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "internal"})
+		return
+	}
+	out := []map[string]any{}
+	for _, n := range ns {
+		out = append(out, map[string]any{"id": n.ID, "owner": n.Owner, "regression_id": n.RegressionID, "job_id": n.JobID, "cause": n.Cause, "at": n.At})
+	}
+	writeJSON(w, 200, map[string]any{"notifications": out})
 }
 
 func derefInt(p *int, d int) int {

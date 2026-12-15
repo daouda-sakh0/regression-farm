@@ -12,6 +12,7 @@ import (
 
 	"regression-farm/internal/api"
 	"regression-farm/internal/dispatch"
+	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
 	"regression-farm/internal/store/storetest"
 )
@@ -31,7 +32,7 @@ func setup(t *testing.T) (*Reconciler, *store.Store, *fake.Clientset, store.Job)
 	if _, err := k.BatchV1().Jobs(ns).Create(context.Background(), dispatch.BuildJob(cfg, j), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	r := &Reconciler{St: s, K: k, Ing: api.NewServer(s), Namespace: ns, Grace: 0, OrphanAfter: time.Hour}
+	r := &Reconciler{St: s, K: k, Ing: api.NewServer(s, retry.Policy{MaxAttempts: 3, Base: time.Hour}), Namespace: ns, Grace: 0, OrphanAfter: time.Hour}
 	return r, s, k, j
 }
 
@@ -57,9 +58,9 @@ func TestOOMKilledPodWithoutRunnerReportBecomesInfraFailure(t *testing.T) {
 	if err := r.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	_, status, _ := s.JobAttempt(context.Background(), j.ID)
-	if status != "infra_exhausted" {
-		t.Fatalf("status=%s (an OOM must never be a design failure)", status)
+	attempt, status, _ := s.JobAttempt(context.Background(), j.ID)
+	if status != "pending" || attempt != 2 {
+		t.Fatalf("status=%s attempt=%d (an OOM must be retried, never a design failure)", status, attempt)
 	}
 	if v, _ := s.Violations(context.Background()); len(v) != 0 {
 		t.Fatal(v)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -163,5 +164,40 @@ func TestSIGTERMReturnsLicenseWithoutFinishedEvent(t *testing.T) {
 		if e["type"] == "finished" {
 			t.Fatalf("SIGTERM must not report finished: %v", e)
 		}
+	}
+}
+
+func TestOOMKillDetectedFromCgroupCounter(t *testing.T) {
+	var r rec
+	f, l := r.farmd(), r.licensed()
+	defer f.Close()
+	defer l.Close()
+	ev := filepath.Join(t.TempDir(), "memory.events")
+	os.WriteFile(ev, []byte("low 0\nhigh 0\nmax 3\noom 0\noom_kill 0\n"), 0o644)
+	c := cfg(f.URL, l.URL)
+	c.CgroupEvents = ev
+	// the "simulator" bumps oom_kill (as the kernel would) and dies of SIGKILL
+	code := Run(c, sh(`echo "LICENSE CHECKOUT token=oo"; printf 'oom_kill 1\n' > `+ev+`; kill -9 $$`))
+	fin := r.events[len(r.events)-1]
+	if fin["reason"] != "OOMKilled" || code == 0 {
+		t.Fatalf("code=%d event=%v", code, fin)
+	}
+	if len(r.checkins) != 1 {
+		t.Fatalf("license not returned after OOM: %v", r.checkins)
+	}
+}
+
+func TestNoOOMReasonWhenCounterUnchanged(t *testing.T) {
+	var r rec
+	f, l := r.farmd(), r.licensed()
+	defer f.Close()
+	defer l.Close()
+	ev := filepath.Join(t.TempDir(), "memory.events")
+	os.WriteFile(ev, []byte("oom_kill 2\n"), 0o644)
+	c := cfg(f.URL, l.URL)
+	c.CgroupEvents = ev
+	Run(c, sh(`kill -9 $$`))
+	if fin := r.events[len(r.events)-1]; fin["reason"] != nil && fin["reason"] != "" {
+		t.Fatalf("false OOM: %v", fin)
 	}
 }

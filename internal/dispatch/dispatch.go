@@ -18,12 +18,14 @@ import (
 )
 
 type Config struct {
-	Namespace   string
-	Window      int // max unfinished Kubernetes Jobs per team (ClusterQueue)
-	Teams       []string
-	RunnerImage string
-	FarmdURL    string
-	LicenseURL  string
+	Namespace         string
+	Window            int // max unfinished Kubernetes Jobs per team (ClusterQueue)
+	Teams             []string
+	RunnerImage       string
+	FarmdURL          string
+	LicenseURL        string
+	ExtraEnv          []corev1.EnvVar // passed to every pod (SIM_* settings for fakesim fault injection)
+	JobTimeoutSeconds int             // runner JOB_TIMEOUT; 0 keeps the runner default
 }
 
 type Dispatcher struct {
@@ -48,6 +50,10 @@ func BuildJob(cfg Config, j store.Job) *batchv1.Job {
 		{Name: "FARMD_URL", Value: cfg.FarmdURL}, {Name: "LICENSE_SERVER", Value: cfg.LicenseURL},
 		{Name: "JOB_ID", Value: j.ID}, {Name: "ATTEMPT", Value: strconv.Itoa(j.Attempt)},
 		{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+	}
+	env = append(env, cfg.ExtraEnv...)
+	if cfg.JobTimeoutSeconds > 0 {
+		env = append(env, corev1.EnvVar{Name: "JOB_TIMEOUT", Value: strconv.Itoa(cfg.JobTimeoutSeconds)})
 	}
 	res := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("128Mi"), LicenseResource: resource.MustParse("1")},

@@ -27,6 +27,6 @@ func main() {
 	os.Exit(Run(Config{
 		FarmdURL: os.Getenv("FARMD_URL"), LicenseURL: os.Getenv("LICENSE_SERVER"),
 		JobID: os.Getenv("JOB_ID"), Attempt: attempt, Pod: os.Getenv("POD_NAME"),
-		Timeout: envDur("JOB_TIMEOUT", 120*time.Second), KillGrace: 5 * time.Second, RetryWindow: 30 * time.Second,
+		Timeout: envDur("JOB_TIMEOUT", 120*time.Second), KillGrace: 5 * time.Second, RetryWindow: 30 * time.Second, CgroupEvents: "/sys/fs/cgroup/memory.events",
 	}, args))
 }

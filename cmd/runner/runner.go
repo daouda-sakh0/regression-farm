@@ -20,6 +20,7 @@ type Config struct {
 	FarmdURL, LicenseURL, JobID, Pod string
 	Attempt                          int
 	Timeout, KillGrace, RetryWindow  time.Duration
+	CgroupEvents                     string // cgroup v2 memory.events; "" disables OOM detection
 }
 
 var tokenRe = regexp.MustCompile(`LICENSE CHECKOUT token=(\S+)`)
@@ -27,6 +28,24 @@ var tokenRe = regexp.MustCompile(`LICENSE CHECKOUT token=(\S+)`)
 const tailMax = 4096
 
 type tail struct{ b []byte }
+
+// oomKills reads the oom_kill counter from a cgroup v2 memory.events file (-1 if unavailable).
+func oomKills(path string) int {
+	if path == "" {
+		return -1
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return -1
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		var n int
+		if _, err := fmt.Sscanf(line, "oom_kill %d", &n); err == nil {
+			return n
+		}
+	}
+	return -1
+}
 
 func (t *tail) add(line string) {
 	t.b = append(t.b, line...)
@@ -86,6 +105,7 @@ func Run(cfg Config, argv []string) int {
 	}()
 	events <- func() { event("started", nil) }
 
+	oomBefore := oomKills(cfg.CgroupEvents)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	pr, pw, _ := os.Pipe()
@@ -179,6 +199,10 @@ func Run(cfg Config, argv []string) int {
 	if terminated {
 		return 143
 	}
-	event("finished", map[string]any{"exit_code": exit, "signal": sig, "timed_out": timedOut, "token": tok, "log_tail": logTail})
+	reason := ""
+	if oomBefore >= 0 && oomKills(cfg.CgroupEvents) > oomBefore {
+		reason = "OOMKilled" // the kernel killed the simulator for exceeding the pod memory limit
+	}
+	event("finished", map[string]any{"exit_code": exit, "signal": sig, "timed_out": timedOut, "token": tok, "log_tail": logTail, "reason": reason})
 	return exit
 }

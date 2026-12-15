@@ -157,7 +157,7 @@ func (s *Store) ClaimDispatch(ctx context.Context, team string, limit int) ([]Jo
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `SELECT j.id::text, j.regression_id::text, r.team, r.tier, j.test_name, j.seed, j.attempt
 		FROM jobs j JOIN regressions r ON r.id=j.regression_id
-		WHERE j.status='pending' AND ($1='' OR r.team=$1)
+		WHERE j.status='pending' AND (j.retry_at IS NULL OR j.retry_at <= now()) AND ($1='' OR r.team=$1)
 		ORDER BY CASE r.tier WHEN 'tapeout' THEN 0 WHEN 'critical' THEN 1 WHEN 'development' THEN 2 ELSE 3 END,
 		         r.submitted_at, j.test_name
 		LIMIT $2 FOR UPDATE OF j SKIP LOCKED`, team, limit)
@@ -335,4 +335,79 @@ func (s *Store) DispatchedOlderThan(ctx context.Context, d time.Duration) ([]Job
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// JobState returns a job's current attempt, status and the cause recorded for its previous attempt.
+func (s *Store) JobState(ctx context.Context, jobID string) (attempt int, status, lastCause string, err error) {
+	var lc *string
+	err = s.pool.QueryRow(ctx, `SELECT attempt,status,last_cause FROM jobs WHERE id=$1::uuid`, jobID).Scan(&attempt, &status, &lc)
+	if lc != nil {
+		lastCause = *lc
+	}
+	return
+}
+
+// ScheduleRetry re-queues a running/dispatched attempt as attempt+1, claimable after backoff.
+func (s *Store) ScheduleRetry(ctx context.Context, jobID string, attempt int, cause string, backoff time.Duration) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE jobs SET status='pending', attempt=attempt+1, last_cause=$3,
+		retry_at=now() + make_interval(secs => $4), updated_at=now()
+		WHERE id=$1::uuid AND attempt=$2 AND status IN ('dispatched','running')`, jobID, attempt, cause, backoff.Seconds())
+	return tag.RowsAffected() == 1, err
+}
+
+// RetryStats returns, over the window, how many finished attempts failed for infra reasons (retries
+// or exhaustions) and how many attempts finished in total.
+func (s *Store) RetryStats(ctx context.Context, window time.Duration) (retries, attempts int, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE cause LIKE 'infra:%'), count(*) FROM job_events
+		WHERE type='finished' AND at > now() - make_interval(secs => $1)`, window.Seconds()).Scan(&retries, &attempts)
+	return
+}
+
+type Notification struct {
+	ID                         int64
+	Owner, RegressionID, JobID string
+	Cause                      string
+	At                         time.Time
+	Sent                       bool
+}
+
+func (s *Store) AddNotification(ctx context.Context, owner, regID, jobID, cause string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO notifications(owner,regression_id,job_id,cause) VALUES ($1,$2::uuid,$3::uuid,$4)`, owner, regID, jobID, cause)
+	return err
+}
+
+func (s *Store) notifications(ctx context.Context, where string, args ...any) ([]Notification, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, owner, regression_id::text, job_id::text, cause, at, sent FROM notifications `+where+` ORDER BY id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Notification
+	for rows.Next() {
+		var n Notification
+		if err := rows.Scan(&n.ID, &n.Owner, &n.RegressionID, &n.JobID, &n.Cause, &n.At, &n.Sent); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Notifications(ctx context.Context, owner string) ([]Notification, error) {
+	return s.notifications(ctx, "WHERE owner=$1", owner)
+}
+
+func (s *Store) UnsentNotifications(ctx context.Context) ([]Notification, error) {
+	return s.notifications(ctx, "WHERE NOT sent")
+}
+
+func (s *Store) MarkNotificationSent(ctx context.Context, id int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE notifications SET sent=true WHERE id=$1`, id)
+	return err
+}
+
+// OwnerOf returns the owner of a regression.
+func (s *Store) OwnerOf(ctx context.Context, regID string) (owner string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT owner FROM regressions WHERE id=$1::uuid`, regID).Scan(&owner)
+	return
 }

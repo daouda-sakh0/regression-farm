@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"regression-farm/internal/api"
 	"regression-farm/internal/dispatch"
+	"regression-farm/internal/notify"
 	"regression-farm/internal/reconcile"
+	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
 )
 
@@ -33,6 +36,18 @@ func envInt(k string, d int) int {
 		return v
 	}
 	return d
+}
+
+// simEnv turns SIM_FOO=bar in farmd's environment into FOO=bar in every simulator pod.
+func simEnv() []corev1.EnvVar {
+	var out []corev1.EnvVar
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "SIM_") {
+			k, v, _ := strings.Cut(kv[4:], "=")
+			out = append(out, corev1.EnvVar{Name: k, Value: v})
+		}
+	}
+	return out
 }
 
 func kube() kubernetes.Interface {
@@ -70,14 +85,17 @@ func main() {
 	}
 	k := kube()
 	ns := env("JOBS_NAMESPACE", "farm-jobs")
-	srv := api.NewServer(st)
+	policy := retry.Policy{MaxAttempts: envInt("MAX_ATTEMPTS", 3), Base: 2 * time.Second, FlakeRerun: env("FLAKE_RERUN", "false") == "true",
+		Budget: float64(envInt("RETRY_BUDGET_PCT", 20)) / 100, BudgetMinAttempts: 20}
+	srv := api.NewServer(st, policy)
 	d := &dispatch.Dispatcher{St: st, K: k, Cfg: dispatch.Config{
 		Namespace: ns, Window: envInt("DISPATCH_WINDOW", 200), Teams: strings.Split(env("TEAMS", "team-a,team-b,team-c"), ","),
 		RunnerImage: env("RUNNER_IMAGE", "farm/runner:dev"), FarmdURL: env("FARMD_URL", "http://farmd.farm-system:8080"),
-		LicenseURL: env("LICENSE_URL", "http://licensed.farm-system:8080")}}
+		LicenseURL: env("LICENSE_URL", "http://licensed.farm-system:8080"), JobTimeoutSeconds: envInt("JOB_TIMEOUT", 120), ExtraEnv: simEnv()}}
 	rec := &reconcile.Reconciler{St: st, K: k, Ing: srv, Namespace: ns, Grace: 10 * time.Second, OrphanAfter: 30 * time.Second}
 	go d.Run(ctx, time.Second)
 	go rec.Run(ctx, 2*time.Second)
+	go (&notify.Notifier{St: st, WebhookURL: os.Getenv("WEBHOOK_URL")}).Run(ctx, 2*time.Second)
 
 	hs := &http.Server{Addr: ":8080", Handler: srv.Handler()}
 	go func() { <-ctx.Done(); hs.Shutdown(context.Background()) }()

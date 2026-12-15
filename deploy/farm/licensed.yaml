@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Service
+metadata: {name: licensed, namespace: farm-system}
+spec:
+  selector: {app: licensed}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: licensed, namespace: farm-system}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: licensed}}
+  template:
+    metadata: {labels: {app: licensed}}
+    spec:
+      containers:
+      - name: licensed
+        image: farm/licensed:dev
+        imagePullPolicy: IfNotPresent
+        env:
+        - {name: POOL_SIZE, value: "20"}
+        - {name: LEASE_TTL, value: "30"}
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /usage, port: 8080}}

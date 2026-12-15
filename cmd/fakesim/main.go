@@ -88,6 +88,7 @@ func main() {
 	}
 	if crash {
 		syscall.Kill(os.Getpid(), syscall.SIGKILL) // leaks the license
+		os.Exit(137)                               // as PID 1 in a container, self-SIGKILL is ignored
 	}
 	if toolCrash {
 		fmt.Println("segfault in simulator kernel")

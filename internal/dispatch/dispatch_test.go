@@ -127,3 +127,22 @@ func TestCreateFailureReturnsJobToPending(t *testing.T) {
 }
 
 var _ = batchv1.Job{}
+
+func TestUngatedJobUsesUnlimitedQueueAndRequestsNoLicense(t *testing.T) {
+	c := cfg()
+	c.Ungated = true
+	j := BuildJob(c, store.Job{ID: "11111111-2222-3333-4444-555555555555", RegressionID: "r1", Team: "team-a", Tier: "development", TestName: "t", Attempt: 1})
+	if j.Labels["kueue.x-k8s.io/queue-name"] != "ungated" {
+		t.Fatalf("queue %s", j.Labels["kueue.x-k8s.io/queue-name"])
+	}
+	res := j.Spec.Template.Spec.Containers[0].Resources
+	if _, ok := res.Requests[LicenseResource]; ok {
+		t.Fatal("ungated pod must not request the license resource")
+	}
+	if res.Requests.Cpu().MilliValue() != 50 {
+		t.Fatalf("ungated demo models plentiful cores; cpu request %v", res.Requests.Cpu())
+	}
+	if j.Labels["farm/team"] != "team-a" {
+		t.Fatal("team label must survive for accounting")
+	}
+}

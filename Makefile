@@ -25,3 +25,11 @@ deploy:
 	kubectl -n farm-system rollout restart deploy/licensed deploy/farmd
 	kubectl -n farm-system rollout status deploy/farmd --timeout=120s
 .PHONY: deploy
+
+.PHONY: demo-gated demo-ungated e2e
+demo-gated:
+	./scripts/demo-gating.sh gated
+demo-ungated:
+	./scripts/demo-gating.sh ungated
+e2e:
+	./scripts/e2e-m3.sh && ./scripts/e2e-m4.sh

@@ -91,7 +91,7 @@ func main() {
 	d := &dispatch.Dispatcher{St: st, K: k, Cfg: dispatch.Config{
 		Namespace: ns, Window: envInt("DISPATCH_WINDOW", 200), Teams: strings.Split(env("TEAMS", "team-a,team-b,team-c"), ","),
 		RunnerImage: env("RUNNER_IMAGE", "farm/runner:dev"), FarmdURL: env("FARMD_URL", "http://farmd.farm-system:8080"),
-		LicenseURL: env("LICENSE_URL", "http://licensed.farm-system:8080"), JobTimeoutSeconds: envInt("JOB_TIMEOUT", 120), ExtraEnv: simEnv()}}
+		LicenseURL: env("LICENSE_URL", "http://licensed.farm-system:8080"), JobTimeoutSeconds: envInt("JOB_TIMEOUT", 120), ExtraEnv: simEnv(), Ungated: env("GATING", "on") == "off"}}
 	rec := &reconcile.Reconciler{St: st, K: k, Ing: srv, Namespace: ns, Grace: 10 * time.Second, OrphanAfter: 30 * time.Second}
 	go d.Run(ctx, time.Second)
 	go rec.Run(ctx, 2*time.Second)

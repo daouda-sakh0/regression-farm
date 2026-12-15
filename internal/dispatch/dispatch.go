@@ -24,6 +24,7 @@ type Config struct {
 	RunnerImage       string
 	FarmdURL          string
 	LicenseURL        string
+	Ungated           bool            // GATING=off: bypass the license quota (the "before" demo)
 	ExtraEnv          []corev1.EnvVar // passed to every pod (SIM_* settings for fakesim fault injection)
 	JobTimeoutSeconds int             // runner JOB_TIMEOUT; 0 keeps the runner default
 }
@@ -45,6 +46,9 @@ func BuildJob(cfg Config, j store.Job) *batchv1.Job {
 		"farm/tier": j.Tier, "farm/regression": j.RegressionID,
 		"kueue.x-k8s.io/queue-name": j.Team, "kueue.x-k8s.io/priority-class": j.Tier,
 	}
+	if cfg.Ungated {
+		labels["kueue.x-k8s.io/queue-name"] = "ungated"
+	}
 	suspend, backoff, ttl := true, int32(0), int32(300)
 	env := []corev1.EnvVar{
 		{Name: "FARMD_URL", Value: cfg.FarmdURL}, {Name: "LICENSE_SERVER", Value: cfg.LicenseURL},
@@ -58,6 +62,13 @@ func BuildJob(cfg Config, j store.Job) *batchv1.Job {
 	res := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"), corev1.ResourceMemory: resource.MustParse("128Mi"), LicenseResource: resource.MustParse("1")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi"), LicenseResource: resource.MustParse("1")},
+	}
+	if cfg.Ungated {
+		delete(res.Requests, LicenseResource)
+		delete(res.Limits, LicenseResource)
+		// The "before" demo models plentiful cores: light requests so CPU never limits concurrency.
+		res.Requests[corev1.ResourceCPU] = resource.MustParse("50m")
+		res.Requests[corev1.ResourceMemory] = resource.MustParse("32Mi")
 	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: JobName(j.ID, j.Attempt), Namespace: cfg.Namespace, Labels: labels},

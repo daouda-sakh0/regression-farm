@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: farmd, namespace: farm-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: farmd, namespace: farm-jobs}
+rules:
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get", "list", "watch", "create", "delete", "patch", "update"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: farmd, namespace: farm-jobs}
+subjects: [{kind: ServiceAccount, name: farmd, namespace: farm-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: farmd}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: farmd, namespace: farm-system}
+spec:
+  selector: {app: farmd}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: farmd, namespace: farm-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: farmd}}
+  template:
+    metadata: {labels: {app: farmd}}
+    spec:
+      serviceAccountName: farmd
+      containers:
+      - name: farmd
+        image: farm/farmd:dev
+        imagePullPolicy: IfNotPresent
+        ports: [{containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /healthz, port: 8080}}

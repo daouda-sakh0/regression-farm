@@ -294,6 +294,12 @@ func (s *Store) Violations(ctx context.Context) ([]string, error) {
 		{"invariant 5: done (finished_at) but non-terminal jobs remain, regression", `SELECT r.id::text FROM regressions r WHERE r.finished_at IS NOT NULL AND EXISTS (SELECT 1 FROM jobs j WHERE j.regression_id=r.id AND j.status <> ALL('{passed,failed_design,flaky,infra_exhausted}'))`},
 		{"invariant 5: all jobs terminal but regression not finished, regression", `SELECT r.id::text FROM regressions r WHERE r.finished_at IS NULL AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.regression_id=r.id AND j.status <> ALL('{passed,failed_design,flaky,infra_exhausted}'))
 			AND (SELECT max(updated_at) FROM jobs j WHERE j.regression_id=r.id) < now() - interval '5 seconds'`},
+		{"invariant 5: progress done but non-terminal jobs remain, regression", `SELECT p.regression_id::text FROM regression_progress p WHERE p.done AND EXISTS (SELECT 1 FROM jobs j WHERE j.regression_id=p.regression_id AND j.status <> ALL('{passed,failed_design,flaky,infra_exhausted}'))`},
+		{"invariant 5: all jobs terminal but progress not done, regression", `SELECT r.id::text FROM regressions r WHERE NOT EXISTS (SELECT 1 FROM regression_progress p WHERE p.regression_id=r.id AND p.done)
+			AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.regression_id=r.id AND j.status <> ALL('{passed,failed_design,flaky,infra_exhausted}'))
+			AND (SELECT max(updated_at) FROM jobs j WHERE j.regression_id=r.id) < now() - interval '5 seconds'`},
+		{"invariant 6: progress counts do not add up, regression", `SELECT p.regression_id::text FROM regression_progress p
+			WHERE p.queued+p.running+p.passed+p.failed_design+p.flaky+p.infra_exhausted <> (SELECT count(*) FROM jobs j WHERE j.regression_id=p.regression_id)`},
 		{"invariant 6: unknown job status", `SELECT id::text FROM jobs WHERE status <> ALL('{pending,dispatched,running,passed,failed_design,flaky,infra_exhausted}')`},
 	}
 	for _, c := range checks {
@@ -347,12 +353,48 @@ func (s *Store) JobState(ctx context.Context, jobID string) (attempt int, status
 	return
 }
 
-// ScheduleRetry re-queues a running/dispatched attempt as attempt+1, claimable after backoff.
+// ScheduleRetry re-queues a running/dispatched attempt as attempt+1, claimable after backoff,
+// and records the attempt's "retry" outcome event in the same transaction.
 func (s *Store) ScheduleRetry(ctx context.Context, jobID string, attempt int, cause string, backoff time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE jobs SET status='pending', attempt=attempt+1, last_cause=$3,
+	return s.withOutcome(ctx, jobID, attempt, "retry", cause, `UPDATE jobs SET status='pending', attempt=attempt+1, last_cause=$3,
 		retry_at=now() + make_interval(secs => $4), updated_at=now()
 		WHERE id=$1::uuid AND attempt=$2 AND status IN ('dispatched','running')`, jobID, attempt, cause, backoff.Seconds())
-	return tag.RowsAffected() == 1, err
+}
+
+// FinishAttempt moves a running/dispatched attempt to a terminal status and records the
+// attempt's outcome event in the same transaction. It reports false if the attempt was
+// no longer current or no longer in flight.
+func (s *Store) FinishAttempt(ctx context.Context, jobID string, attempt int, to, cause string) (bool, error) {
+	var c *string
+	if cause != "" {
+		c = &cause
+	}
+	return s.withOutcome(ctx, jobID, attempt, to, cause, `UPDATE jobs SET status=$3, last_cause=COALESCE($4,last_cause), updated_at=now()
+		WHERE id=$1::uuid AND attempt=$2 AND status IN ('dispatched','running')`, jobID, attempt, to, c)
+}
+
+// withOutcome runs a conditional job update and, only if it changed the row, records an
+// "outcome" event for (job, attempt), so the event log and jobs table cannot disagree.
+func (s *Store) withOutcome(ctx context.Context, jobID string, attempt int, outcome, cause, update string, args ...any) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, update, args...)
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	var c *string
+	if cause != "" {
+		c = &cause
+	}
+	d, _ := json.Marshal(map[string]string{"outcome": outcome})
+	if _, err := tx.Exec(ctx, `INSERT INTO job_events(job_id,attempt,type,cause,detail) VALUES ($1::uuid,$2,'outcome',$3,$4)
+		ON CONFLICT (job_id,attempt,type) DO NOTHING`, jobID, attempt, c, d); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // RetryStats returns, over the window, how many finished attempts failed for infra reasons (retries

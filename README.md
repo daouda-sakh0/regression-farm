@@ -6,8 +6,32 @@ Spec: `docs/spec.md`. Plan: `docs/superpowers/plans/`.
 ## Prerequisites
 Docker Desktop (>= 8 CPUs, 16 GB RAM), kind, kubectl, helm, go.
 
-## Make targets
-`make test` (unit), `make up`, `make down`, `make images`.
+## Quick start
+```sh
+make up            # kind cluster, Kueue, Postgres, licenses advertised on workers
+make images deploy # build linux/arm64 images, kind-load them, deploy licensed + farmd + nightly CronJobs
+make test          # unit + store tests (race detector) against the kind Postgres
+make e2e           # milestone acceptance scripts (M3, M4, M5)
+make check         # invariants via `regress check`
+```
+
+## Using the farm
+Port-forward farmd (`kubectl -n farm-system port-forward svc/farmd 8080:8080`), then:
+```sh
+go run ./cmd/regress submit --team team-a --tier development --tests 300   # prints the regression id
+go run ./cmd/regress status <id> -w        # live progress (aggregated every second)
+go run ./cmd/regress failures <id>         # design failures with log tails; flaky and infra-exhausted listed separately
+go run ./cmd/regress report --team team-a --since 24h   # turnaround p50/p95 (overall and per tier), pass rate, infra retry rate
+go run ./cmd/regress check                 # invariants
+```
+Nightly regressions come from the `nightly-team-{a,b,c}` CronJobs (02:00 UTC, 200 tests each),
+which submit through the same API with an `Idempotency-Key` of `nightly-<team>-<date>`, so a
+double fire submits once. Trigger one by hand with
+`kubectl -n farm-system create job --from=cronjob/nightly-team-a nightly-now`.
+
+Fault injection and policy knobs are farmd environment variables, e.g.
+`kubectl -n farm-system set env deploy/farmd SIM_OOM_PCT=2 MAX_ATTEMPTS=3 FLAKE_RERUN=true`
+(`SIM_*` is passed into every simulator pod without the prefix).
 
 ## Pinned versions
 | Tool | Version |
@@ -20,9 +44,6 @@ Docker Desktop (>= 8 CPUs, 16 GB RAM), kind, kubectl, helm, go.
 | Postgres | 16 |
 | go.mod | go 1.26.0 (required by prometheus client_golang; toolchain auto-downloaded) |
 | prometheus client_golang | v1.25.0 |
-
-## Notes
-- Docker Desktop memory is currently 3.8 GiB; the spec wants 16 GB. Raise it before the monitoring stack (M7).
 
 ## Gated vs. ungated demo (measured, 200 tests, 20 licenses, local kind)
 `make demo-ungated && make demo-gated` prints a side-by-side summary. Latest result:

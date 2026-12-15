@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"regression-farm/internal/classifier"
+	"regression-farm/internal/report"
 	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
 )
@@ -30,6 +31,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/regressions", s.submit)
 	mux.HandleFunc("GET /v1/regressions/{id}", s.progress)
+	mux.HandleFunc("GET /v1/regressions/{id}/failures", s.failures)
+	mux.HandleFunc("GET /v1/teams/{team}/report", s.teamReport)
 	mux.HandleFunc("POST /v1/events", s.event)
 	mux.HandleFunc("GET /v1/check", s.check)
 	mux.HandleFunc("GET /v1/notifications", s.notifications)
@@ -109,7 +112,12 @@ func (s *Server) progress(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "not found"})
 		return
 	}
-	p, err := s.st.Progress(r.Context(), id)
+	// The aggregator's row (a second or two stale) is the read path; before its first
+	// tick for a new regression, count live.
+	p, ok, err := s.st.StoredProgress(r.Context(), id)
+	if err == nil && !ok {
+		p, err = s.st.Progress(r.Context(), id)
+	}
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "internal"})
 		return
@@ -123,6 +131,58 @@ func (s *Server) progress(w http.ResponseWriter, r *http.Request) {
 		"failed_design": p.FailedDesign, "flaky": p.Flaky, "infra_exhausted": p.InfraExhausted,
 		"pass_rate": p.PassRate, "done": p.Done, "turnaround_seconds": elapsed,
 	})
+}
+
+func (s *Server) failures(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidRe.MatchString(id) {
+		bad(w, "bad id")
+		return
+	}
+	if ok, _ := s.st.RegressionExists(r.Context(), id); !ok {
+		writeJSON(w, 404, map[string]string{"error": "not found"})
+		return
+	}
+	fs, err := s.st.Failures(r.Context(), id)
+	if err != nil {
+		log.Printf("failures %s: %v", id, err)
+		writeJSON(w, 500, map[string]string{"error": "internal"})
+		return
+	}
+	out := map[string][]store.Failure{"design": {}, "infra_exhausted": {}, "flaky": {}}
+	for _, f := range fs {
+		k := map[string]string{"failed_design": "design", "infra_exhausted": "infra_exhausted", "flaky": "flaky"}[f.Status]
+		out[k] = append(out[k], f)
+	}
+	writeJSON(w, 200, out)
+}
+
+// teamReport covers regressions submitted since ?since= (a Go duration such as 24h, or an
+// RFC 3339 time; default 24h).
+func (s *Server) teamReport(w http.ResponseWriter, r *http.Request) {
+	team := r.PathValue("team")
+	since := time.Now().Add(-24 * time.Hour)
+	if q := r.URL.Query().Get("since"); q != "" {
+		if d, err := time.ParseDuration(q); err == nil {
+			since = time.Now().Add(-d)
+		} else if t, err := time.Parse(time.RFC3339, q); err == nil {
+			since = t
+		} else {
+			bad(w, "since must be a duration (24h) or RFC 3339 time")
+			return
+		}
+	}
+	if ok, err := s.st.TeamExists(r.Context(), team); err != nil || !ok {
+		writeJSON(w, 404, map[string]string{"error": "unknown team"})
+		return
+	}
+	d, err := s.st.TeamReportData(r.Context(), team, since)
+	if err != nil {
+		log.Printf("report %s: %v", team, err)
+		writeJSON(w, 500, map[string]string{"error": "internal"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"team": team, "since": since.UTC().Format(time.RFC3339), "report": report.Summarize(d)})
 }
 
 func (s *Server) check(w http.ResponseWriter, r *http.Request) {
@@ -227,10 +287,7 @@ func (s *Server) finish(ctx context.Context, e EventReq, cause, prevCause string
 			to, c = "infra_exhausted", d.Cause
 		}
 	}
-	won, err := s.st.Transition(ctx, e.JobID, "running", to, c)
-	if err == nil && !won {
-		won, err = s.st.Transition(ctx, e.JobID, "dispatched", to, c)
-	}
+	won, err := s.st.FinishAttempt(ctx, e.JobID, e.Attempt, to, c)
 	if err != nil {
 		return err
 	}

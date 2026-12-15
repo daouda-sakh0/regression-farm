@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"regression-farm/internal/aggregate"
 	"regression-farm/internal/api"
 	"regression-farm/internal/dispatch"
 	"regression-farm/internal/notify"
@@ -83,6 +84,11 @@ func main() {
 		}
 		time.Sleep(2 * time.Second)
 	}
+	if n, err := st.BackfillOutcomes(ctx); err != nil {
+		log.Fatalf("backfill outcomes: %v", err)
+	} else if n > 0 {
+		log.Printf("backfilled %d outcome events for jobs finished before outcome events existed", n)
+	}
 	k := kube()
 	ns := env("JOBS_NAMESPACE", "farm-jobs")
 	policy := retry.Policy{MaxAttempts: envInt("MAX_ATTEMPTS", 3), Base: 2 * time.Second, FlakeRerun: env("FLAKE_RERUN", "false") == "true",
@@ -95,6 +101,7 @@ func main() {
 	rec := &reconcile.Reconciler{St: st, K: k, Ing: srv, Namespace: ns, Grace: 10 * time.Second, OrphanAfter: 30 * time.Second}
 	go d.Run(ctx, time.Second)
 	go rec.Run(ctx, 2*time.Second)
+	go (&aggregate.Aggregator{St: st, Lag: 5 * time.Second}).Run(ctx, time.Second)
 	go (&notify.Notifier{St: st, WebhookURL: os.Getenv("WEBHOOK_URL")}).Run(ctx, 2*time.Second)
 
 	hs := &http.Server{Addr: ":8080", Handler: srv.Handler()}

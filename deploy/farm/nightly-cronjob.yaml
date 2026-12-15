@@ -1,0 +1,68 @@
+# Nightly regressions: one per team at 02:00 UTC, through the public submission API.
+# The {date} idempotency key makes a double fire (missed-schedule catch-up, manual run)
+# submit at most once per team per night.
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly-team-a, namespace: farm-system}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: submit
+            image: farm/regress:dev
+            args: [submit, --server, http://farmd.farm-system:8080, --team, team-a, --tier, nightly, --type, nightly,
+                   --owner, nightly-bot, --tests, "200", --idempotency-key, "nightly-team-a-{date}"]
+            resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly-team-b, namespace: farm-system}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: submit
+            image: farm/regress:dev
+            args: [submit, --server, http://farmd.farm-system:8080, --team, team-b, --tier, nightly, --type, nightly,
+                   --owner, nightly-bot, --tests, "200", --idempotency-key, "nightly-team-b-{date}"]
+            resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly-team-c, namespace: farm-system}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: submit
+            image: farm/regress:dev
+            args: [submit, --server, http://farmd.farm-system:8080, --team, team-c, --tier, nightly, --type, nightly,
+                   --owner, nightly-bot, --tests, "200", --idempotency-key, "nightly-team-c-{date}"]
+            resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}

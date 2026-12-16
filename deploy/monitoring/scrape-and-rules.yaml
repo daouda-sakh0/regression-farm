@@ -1,0 +1,56 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: farmd, namespace: monitoring}
+spec:
+  namespaceSelector: {matchNames: [farm-system]}
+  selector: {matchLabels: {app: farmd}}
+  endpoints: [{port: http, path: /metrics, interval: 5s}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: licensed, namespace: monitoring}
+spec:
+  namespaceSelector: {matchNames: [farm-system]}
+  selector: {matchLabels: {app: licensed}}
+  endpoints: [{port: http, path: /metrics, interval: 5s}]
+---
+# Alerts from the spec (section 9). No paging: they show up in Prometheus and Grafana.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata: {name: regression-farm, namespace: monitoring}
+spec:
+  groups:
+  - name: regression-farm
+    rules:
+    - record: farm:license_utilisation:ratio
+      expr: farm_license_in_use / clamp_min(farm_license_pool_total, 1)
+    - alert: FarmLicenseUtilisationHigh
+      expr: farm:license_utilisation:ratio > 0.9
+      for: 30m
+      labels: {severity: info}
+      annotations: {summary: "License pool above 90% busy for 30 min: buy licenses or shed nightly load."}
+    - alert: FarmLicenseCausedQueueWait
+      expr: |
+        histogram_quantile(0.95, sum by (le) (rate(farm_queue_wait_seconds_bucket[15m]))) > 1800
+        and on() farm:license_utilisation:ratio > 0.9
+      for: 5m
+      labels: {severity: warning}
+      annotations: {summary: "p95 queue wait over 30 min while licenses are saturated: jobs are waiting on licenses."}
+    - alert: FarmOverGating
+      expr: |
+        farm:license_utilisation:ratio < 0.5
+        and on() sum(farm_jobs_pending) > 0
+        and on() farm_license_server_healthy == 1
+      for: 10m
+      labels: {severity: warning}
+      annotations: {summary: "Under half the licenses in use while work is queued: quotas are gating too hard."}
+    - alert: FarmEventBacklog
+      expr: farm_event_backlog_age_seconds > 30
+      for: 1m
+      labels: {severity: warning}
+      annotations: {summary: "Oldest unaggregated event is over 30 s old: progress is stale."}
+    - alert: FarmLoopStalled
+      expr: time() - farm_loop_last_run_timestamp{loop!~"aging"} > 60
+      for: 1m
+      labels: {severity: warning}
+      annotations: {summary: "farmd loop {{ $labels.loop }} has not completed a tick in a minute."}

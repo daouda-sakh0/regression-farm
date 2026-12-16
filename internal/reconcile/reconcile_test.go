@@ -12,6 +12,7 @@ import (
 
 	"regression-farm/internal/api"
 	"regression-farm/internal/dispatch"
+	"regression-farm/internal/metrics"
 	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
 	"regression-farm/internal/store/storetest"
@@ -114,4 +115,36 @@ func TestOrphanedDispatchedJobReturnsToPending(t *testing.T) {
 	if status != "pending" {
 		t.Fatalf("orphan status=%s", status)
 	}
+}
+
+func TestDispatchLatencyObservedOncePerAttempt(t *testing.T) {
+	r, s, k, j := setup(t)
+	m := metrics.New()
+	r.M = m
+	name := dispatch.JobName(j.ID, j.Attempt)
+	kj, _ := k.BatchV1().Jobs(ns).Get(context.Background(), name, metav1.GetOptions{})
+	admitted := metav1.NewTime(time.Now().Add(-2 * time.Second))
+	kj.Status.StartTime = &admitted
+	k.BatchV1().Jobs(ns).UpdateStatus(context.Background(), kj, metav1.UpdateOptions{})
+	r.Tick(context.Background()) // not started yet: nothing to observe
+	if n := sampleCount(t, m); n != 0 {
+		t.Fatalf("observed %d before the runner started", n)
+	}
+	s.RecordEvent(context.Background(), store.Event{JobID: j.ID, Attempt: j.Attempt, Type: "started"})
+	r.Tick(context.Background())
+	r.Tick(context.Background())
+	if n := sampleCount(t, m); n != 1 {
+		t.Fatalf("observed %d, want exactly 1", n)
+	}
+}
+
+func sampleCount(t *testing.T, m *metrics.M) uint64 {
+	t.Helper()
+	mfs, _ := m.Reg.Gather()
+	for _, mf := range mfs {
+		if mf.GetName() == "farm_dispatch_latency_seconds" {
+			return mf.GetMetric()[0].GetHistogram().GetSampleCount()
+		}
+	}
+	return 0
 }

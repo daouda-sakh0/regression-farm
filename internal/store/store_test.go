@@ -181,7 +181,7 @@ func TestProgressCountsAddUpAndRegressionFinishes(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	s.Transition(ctx, j[2].ID, "dispatched", "passed", "")
-	if err := s.FinishRegressionIfDone(ctx, id); err != nil {
+	if _, err := s.FinishRegressionIfDone(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = s.Progress(ctx, id)

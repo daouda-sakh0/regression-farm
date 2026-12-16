@@ -21,10 +21,10 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: farmd}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: farmd, namespace: farm-system}
+metadata: {name: farmd, namespace: farm-system, labels: {app: farmd}}
 spec:
   selector: {app: farmd}
-  ports: [{port: 8080}]
+  ports: [{name: http, port: 8080}]
 ---
 apiVersion: apps/v1
 kind: Deployment

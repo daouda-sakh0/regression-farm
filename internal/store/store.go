@@ -180,7 +180,7 @@ func (s *Store) ClaimDispatch(ctx context.Context, team string, limit int) ([]Jo
 	}
 	rows.Close()
 	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx, `UPDATE jobs SET status='dispatched', updated_at=now() WHERE id = ANY($1::uuid[]) AND status='pending'`, ids); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE jobs SET status='dispatched', dispatched_at=now(), updated_at=now() WHERE id = ANY($1::uuid[]) AND status='pending'`, ids); err != nil {
 			return nil, err
 		}
 	}
@@ -265,11 +265,44 @@ func (s *Store) Progress(ctx context.Context, regID string) (Progress, error) {
 	return p, nil
 }
 
-// FinishRegressionIfDone stamps finished_at once every job is terminal.
-func (s *Store) FinishRegressionIfDone(ctx context.Context, regID string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE regressions SET finished_at=now() WHERE id=$1::uuid AND finished_at IS NULL
-		AND NOT EXISTS (SELECT 1 FROM jobs WHERE regression_id=$1::uuid AND status <> ALL($2))`, regID, Terminal)
-	return err
+// Finished describes a regression FinishRegressionIfDone has just stamped.
+type Finished struct {
+	Tier, Type string
+	Turnaround time.Duration
+}
+
+// FinishRegressionIfDone stamps finished_at once every job is terminal. It returns the
+// regression's details only to the call that stamped it, so turnaround is observed once.
+func (s *Store) FinishRegressionIfDone(ctx context.Context, regID string) (*Finished, error) {
+	var f Finished
+	var secs float64
+	err := s.pool.QueryRow(ctx, `UPDATE regressions SET finished_at=now() WHERE id=$1::uuid AND finished_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM jobs WHERE regression_id=$1::uuid AND status <> ALL($2))
+		RETURNING tier, type, extract(epoch FROM finished_at - submitted_at)::float8`, regID, Terminal).Scan(&f.Tier, &f.Type, &secs)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.Turnaround = time.Duration(secs * float64(time.Second))
+	return &f, nil
+}
+
+// JobTiming returns a job's regression tier and team and when its current attempt was dispatched.
+func (s *Store) JobTiming(ctx context.Context, jobID string) (tier, team string, dispatchedAt *time.Time, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT r.tier, r.team, j.dispatched_at FROM jobs j JOIN regressions r ON r.id=j.regression_id
+		WHERE j.id=$1::uuid`, jobID).Scan(&tier, &team, &dispatchedAt)
+	return
+}
+
+// EventAt returns when (job, attempt, type) was recorded.
+func (s *Store) EventAt(ctx context.Context, jobID string, attempt int, typ string) (at time.Time, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT at FROM job_events WHERE job_id=$1::uuid AND attempt=$2 AND type=$3`, jobID, attempt, typ).Scan(&at)
+	if err == pgx.ErrNoRows {
+		return at, false, nil
+	}
+	return at, err == nil, err
 }
 
 // Violations checks the invariants that are visible in the database.

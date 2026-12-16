@@ -3,6 +3,7 @@ package aggregate
 import (
 	"context"
 	"log"
+	"sync"
 	"time"
 )
 
@@ -21,15 +22,19 @@ type Aggregator struct {
 	St  Store
 	Lag time.Duration
 
+	mu      sync.Mutex
 	last    time.Time
 	LastRun time.Time
 }
 
+// Watermark is the start of the last completed tick: events after it are not yet aggregated.
+func (a *Aggregator) Watermark() time.Time { a.mu.Lock(); defer a.mu.Unlock(); return a.last }
+
 func (a *Aggregator) Tick(ctx context.Context) error {
 	start := time.Now()
 	since := time.Time{}
-	if !a.last.IsZero() {
-		since = a.last.Add(-a.Lag)
+	if last := a.Watermark(); !last.IsZero() {
+		since = last.Add(-a.Lag)
 	}
 	ids, err := a.St.TouchedRegressions(ctx, since)
 	if err != nil {
@@ -44,7 +49,9 @@ func (a *Aggregator) Tick(ctx context.Context) error {
 			return err
 		}
 	}
+	a.mu.Lock()
 	a.last, a.LastRun = start, time.Now()
+	a.mu.Unlock()
 	return nil
 }
 

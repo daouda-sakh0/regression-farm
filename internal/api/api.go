@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"regression-farm/internal/classifier"
+	"regression-farm/internal/metrics"
 	"regression-farm/internal/report"
 	"regression-farm/internal/retry"
 	"regression-farm/internal/store"
@@ -19,6 +20,7 @@ import (
 type Server struct {
 	st     *store.Store
 	policy retry.Policy
+	M      *metrics.M // optional
 }
 
 func NewServer(st *store.Store, p retry.Policy) *Server { return &Server{st: st, policy: p} }
@@ -246,7 +248,12 @@ func (s *Server) Ingest(ctx context.Context, e EventReq) error {
 	}
 	switch e.Type {
 	case "started":
-		_, err = s.st.Transition(ctx, e.JobID, "dispatched", "running", "")
+		var won bool
+		if won, err = s.st.Transition(ctx, e.JobID, "dispatched", "running", ""); won && err == nil && s.M != nil {
+			if tier, team, at, terr := s.st.JobTiming(ctx, e.JobID); terr == nil && at != nil {
+				s.M.QueueWait.WithLabelValues(tier, team).Observe(time.Since(*at).Seconds())
+			}
+		}
 	case "license_acquired":
 		if e.Token == "" {
 			return fmt.Errorf("license_acquired without token")
@@ -277,10 +284,10 @@ func (s *Server) finish(ctx context.Context, e EventReq, cause, prevCause string
 		switch d.Action {
 		case retry.Retry:
 			won, err := s.st.ScheduleRetry(ctx, e.JobID, e.Attempt, cause, d.Backoff)
-			if err != nil || won {
-				return err
+			if err == nil && won {
+				s.observe(ctx, e, "retry", cause)
 			}
-			return nil // someone else already moved the job
+			return err // if !won, someone else already moved the job
 		case retry.Fail:
 			to, c = "failed_design", "design"
 		case retry.Exhaust:
@@ -290,6 +297,13 @@ func (s *Server) finish(ctx context.Context, e EventReq, cause, prevCause string
 	won, err := s.st.FinishAttempt(ctx, e.JobID, e.Attempt, to, c)
 	if err != nil {
 		return err
+	}
+	if won {
+		oc := cause
+		if to == "infra_exhausted" {
+			oc = c // the recorded cause: the classified one, or retry_budget
+		}
+		s.observe(ctx, e, to, oc)
 	}
 	reg, err := s.st.RegressionOf(ctx, e.JobID)
 	if err != nil {
@@ -304,7 +318,29 @@ func (s *Server) finish(ctx context.Context, e EventReq, cause, prevCause string
 			return err
 		}
 	}
-	return s.st.FinishRegressionIfDone(ctx, reg)
+	f, err := s.st.FinishRegressionIfDone(ctx, reg)
+	if err == nil && f != nil && s.M != nil {
+		s.M.Turnaround.WithLabelValues(f.Tier, f.Type).Observe(f.Turnaround.Seconds())
+	}
+	return err
+}
+
+// observe records a decided attempt: its outcome and cause, and its runtime if the runner
+// reported starting it. Called once per attempt (only by the call whose transition won).
+func (s *Server) observe(ctx context.Context, e EventReq, result, cause string) {
+	if s.M == nil {
+		return
+	}
+	s.M.Jobs.WithLabelValues(result, cause).Inc()
+	switch result {
+	case "retry":
+		s.M.Retries.WithLabelValues(cause).Inc()
+	case "infra_exhausted":
+		s.M.InfraExhausted.WithLabelValues(cause).Inc()
+	}
+	if at, ok, err := s.st.EventAt(ctx, e.JobID, e.Attempt, "started"); err == nil && ok {
+		s.M.JobRuntime.WithLabelValues(result).Observe(time.Since(at).Seconds())
+	}
 }
 
 func (s *Server) notifications(w http.ResponseWriter, r *http.Request) {

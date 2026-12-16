@@ -1,0 +1,38 @@
+# kube-prometheus-stack 96.2.2, trimmed for a laptop kind cluster. Alerts are Prometheus
+# rules only (no paging), so Alertmanager is off.
+alertmanager: {enabled: false}
+nodeExporter: {enabled: false}
+kubeStateMetrics: {enabled: true}
+defaultRules:
+  create: false
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeEtcd: {enabled: false}
+kubeProxy: {enabled: false}
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 5s
+    evaluationInterval: 15s
+    retention: 2d
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: {cpu: 200m, memory: 400Mi}
+      limits: {memory: 1Gi}
+grafana:
+  adminPassword: farm
+  defaultDashboardsEnabled: false
+  sidecar:
+    dashboards: {enabled: true, label: grafana_dashboard, labelValue: "1", searchNamespace: ALL}
+  additionalDataSources:
+  - name: farm-postgres
+    uid: farm-postgres
+    type: grafana-postgresql-datasource
+    url: postgres.farm-system:5432
+    user: farm
+    secureJsonData: {password: farm}
+    jsonData: {database: farm, sslmode: disable, postgresVersion: 1600}
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}

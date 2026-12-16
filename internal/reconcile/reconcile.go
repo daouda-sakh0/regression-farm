@@ -16,6 +16,7 @@ import (
 
 	"regression-farm/internal/api"
 	"regression-farm/internal/dispatch"
+	"regression-farm/internal/metrics"
 	"regression-farm/internal/store"
 )
 
@@ -30,6 +31,27 @@ type Reconciler struct {
 	Namespace   string
 	Grace       time.Duration // wait this long after a Job finishes for the runner's own report
 	OrphanAfter time.Duration // a 'dispatched' job with no Kubernetes Job after this long goes back to pending
+	M           *metrics.M    // optional
+
+	observed map[string]bool // Kubernetes Jobs whose dispatch latency is recorded
+}
+
+// observeLatency records Kueue admission (the Job's startTime, set when Kueue unsuspends
+// it) to the runner's started event, once per Kubernetes Job.
+func (r *Reconciler) observeLatency(ctx context.Context, kj *batchv1.Job, jobID string, attempt int) {
+	if r.M == nil || r.observed[kj.Name] || kj.Status.StartTime == nil {
+		return
+	}
+	at, ok, err := r.St.EventAt(ctx, jobID, attempt, "started")
+	if err != nil || !ok {
+		return
+	}
+	d := at.Sub(kj.Status.StartTime.Time).Seconds()
+	if d < 0 {
+		d = 0
+	}
+	r.M.DispatchLatency.Observe(d)
+	r.observed[kj.Name] = true
 }
 
 func finishedAt(j *batchv1.Job) (time.Time, bool) {
@@ -47,10 +69,21 @@ func (r *Reconciler) Tick(ctx context.Context) error {
 		return err
 	}
 	exists := map[string]bool{}
+	if r.observed == nil {
+		r.observed = map[string]bool{}
+	}
+	defer func() {
+		for name := range r.observed {
+			if !exists[name] {
+				delete(r.observed, name)
+			}
+		}
+	}()
 	for i := range list.Items {
 		kj := &list.Items[i]
 		exists[kj.Name] = true
 		jobID, attempt := kj.Labels["farm/job"], atoi(kj.Labels["farm/attempt"])
+		r.observeLatency(ctx, kj, jobID, attempt)
 		curAttempt, status, err := r.St.JobAttempt(ctx, jobID)
 		if err != nil {
 			log.Printf("reconcile: job %s: %v", jobID, err)

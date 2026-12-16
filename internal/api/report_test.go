@@ -19,7 +19,7 @@ func TestTeamReport(t *testing.T) {
 	jobs, _ := st.ClaimDispatch(context.Background(), "team-a", 2)
 	finish(h, jobs[0].ID, 1, 0, "TEST PASSED", nil)
 	finish(h, jobs[1].ID, 1, 3, "LICENSE ERROR", nil) // infra attempt, retried
-	time.Sleep(50 * time.Millisecond) // let the retry backoff elapse so it is claimed before the other queued job
+	time.Sleep(50 * time.Millisecond)                 // let the retry backoff elapse so it is claimed before the other queued job
 	j := claimOne(t, st)
 	if j.ID != jobs[1].ID {
 		t.Fatalf("claimed %s, want the retry of %s", j.ID, jobs[1].ID)
@@ -51,9 +51,9 @@ func TestTeamReport(t *testing.T) {
 	}
 
 	for path, want := range map[string]int{
-		"/v1/teams/nope/report":                    404,
-		"/v1/teams/team-a/report?since=yesterday": 400,
-		"/v1/teams/team-a/report":                  200, // default window
+		"/v1/teams/nope/report":                              404,
+		"/v1/teams/team-a/report?since=yesterday":            400,
+		"/v1/teams/team-a/report":                            200, // default window
 		"/v1/teams/team-a/report?since=2020-01-01T00:00:00Z": 200,
 	} {
 		w := httptest.NewRecorder()
